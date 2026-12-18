@@ -627,5 +627,17 @@ app.post('/api/mis-campanas/delete', (req,res)=>{
   const { email, id } = req.body||{};
   const emailL = String(email||'').toLowerCase().trim();
   let found = false;
-  for(const f of li
+  for(const f of listDBFiles()){
+    try{
+      const db = JSON.parse(fs.readFileSync(path.join(DB,f),'utf8'));
+      if(emailL && String(db.email||'').toLowerCase().trim() !== emailL) continue;
+      const before = getAllCampaigns(db).length;
+      db.cccampaigns = (db.cccampaigns||[]).filter(c=>String(c.id)!==String(id));
+      db.campaigns = (db.campaigns||[]).filter(c=>String(c.id)!==String(id));
+      if(getAllCampaigns(db).length < before){ found=true; saveDB(db); }
+    }catch{}
+  }
+  res.json({ok: found});
+});
 
+app.listen(PORT, ()=>{ console.log('KLIDO listening on', PORT); });
