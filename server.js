@@ -515,8 +515,43 @@ async function enviarCampana(empresa_id, campId){
           h.estado='enviado'; h.ts=Date.now();
         } else {
           if(db.config?.token && db.config?.phone){
-            const body = { messaging_product:'whatsapp', to:h.numero, type:'template', template:{ name: cNow.template_name, language:{ code: cNow.template_lang||'es' } } };
-            if((cNow.variables||[]).length) body.template.components=[{ type:'body', parameters: (cNow.variables||[]).map(v=>({type:'text', text:String(v||'')})) }];
+            const tplNorm = String(cNow.template_name || '').toLowerCase().trim().replace(/\s+/g, ' ').replace(/_/g, ' ');
+            const TEMPLATE_IMAGES = {
+              'acol despedida': `${PUBLIC_URL}/uploads/acolfamili.png`,
+              'acolfamili': `${PUBLIC_URL}/uploads/acolfamili.png`
+            };
+            let imgUrl = cNow.header_image || TEMPLATE_IMAGES[tplNorm] || '';
+            if(!imgUrl && (tplNorm.includes('acol despedida') || tplNorm.includes('acolfamili'))){
+              imgUrl = `${PUBLIC_URL}/uploads/acolfamili.png`;
+            }
+
+            const components = [];
+            if(imgUrl){
+              components.push({
+                type: 'header',
+                parameters: [{ type: 'image', image: { link: imgUrl } }]
+              });
+            }
+            if((cNow.variables||[]).length){
+              components.push({
+                type: 'body',
+                parameters: (cNow.variables||[]).map(v=>({type:'text', text:String(v||'')}))
+              });
+            }
+
+            const body = {
+              messaging_product: 'whatsapp',
+              to: h.numero,
+              type: 'template',
+              template: {
+                name: cNow.template_name,
+                language: { code: cNow.template_lang || 'es' }
+              }
+            };
+            if(components.length > 0){
+              body.template.components = components;
+            }
+
             const r = await axios.post(`https://graph.facebook.com/v21.0/${db.config.phone}/messages`, body, { headers:{ Authorization:`Bearer ${db.config.token}`, 'Content-Type':'application/json' } });
             h.estado='enviado'; h.message_id=r.data.messages?.[0]?.id||''; h.ts=Date.now();
           } else {
@@ -630,130 +665,11 @@ app.post('/api/mis-campanas/delete', (req,res)=>{
     try{
       const db = JSON.parse(fs.readFileSync(path.join(DB,f),'utf8'));
       if(emailL && String(db.email||'').toLowerCase().trim() !== emailL) continue;
-      const before = (db.cccampaigns||[]).length + (db.campaigns||[]).length;
+      const before = getAllCampaigns(db).length;
       db.cccampaigns = (db.cccampaigns||[]).filter(c=>String(c.id)!==String(id));
       db.campaigns = (db.campaigns||[]).filter(c=>String(c.id)!==String(id));
-      if((db.cccampaigns.length + db.campaigns.length) !== before){ found=true; saveDB(db); }
+      if(getAllCampaigns(db).length < before){ found=true; saveDB(db); }
     }catch{}
   }
   res.json({ok: found});
 });
-
-// ---------- DEBUG / ADMIN ----------
-app.get('/api/debug/campanas/:eid', (req,res)=>{
-  const db = loadDB(req.params.eid);
-  if(!db) return res.json({ok:false, error:'No encontrada'});
-  const list = getAllCampaigns(db);
-  res.json({ ok:true, empresa_id: db.empresa_id, email: db.email, en_cccampaigns: (db.cccampaigns||[]).length, en_campaigns: (db.campaigns||[]).length, total_unificadas: list.length, campanas: list.map(normalizeCampaign) });
-});
-app.get('/api/admin/agencias', (req,res)=>{
-  const list=[];
-  for(const f of listDBFiles()){
-    try{ const db=JSON.parse(fs.readFileSync(path.join(DB,f),'utf8')); list.push({ empresa_id:db.empresa_id, email:db.email, nombre:db.nombre, plan:db.plan, chats:Object.keys(db.chats||{}).length, campaigns:getAllCampaigns(db).length, creado:db.creado, estado: db.estado || (db.bloqueado ? 'bloqueado' : 'activo'), bloqueado: !!db.bloqueado }); }catch{}
-  }
-  res.json(list);
-});
-app.get('/api/admin/agencias/:id/detalle', (req,res)=>{
-  const db=loadDB(req.params.id); if(!db) return res.json({ok:false});
-  res.json({ok:true, empresa: db, campanas: getAllCampaigns(db).map(normalizeCampaign)});
-});
-
-// ---------- ADMIN - CAMBIAR PLAN / ACEPTAR / BLOQUEAR / DESBLOQUEAR ----------
-app.post('/api/admin/empresa/plan', (req,res)=>{
-  const { empresa_id, plan } = req.body||{};
-  const db=loadDB(empresa_id); if(!db) return res.json({ok:false, error:'No encontrada'});
-  const p = String(plan||'').toLowerCase();
-  if(!['basico','premium','gold'].includes(p)) return res.json({ok:false, error:'Plan inválido'});
-  db.plan=p; db.plan_info=getPlanInfo(p); saveDB(db); res.json({ok:true, plan:p});
-});
-app.post('/api/admin/empresa/aceptar', (req,res)=>{
-  const { empresa_id } = req.body||{};
-  const db=loadDB(empresa_id); if(!db) return res.json({ok:false});
-  db.estado='activo'; db.bloqueado=false; saveDB(db); res.json({ok:true});
-});
-app.post('/api/admin/empresa/bloquear', (req,res)=>{
-  const { empresa_id } = req.body||{};
-  const db=loadDB(empresa_id); if(!db) return res.json({ok:false});
-  db.estado='bloqueado'; db.bloqueado=true; saveDB(db); res.json({ok:true});
-});
-app.post('/api/admin/empresa/desbloquear', (req,res)=>{
-  const { empresa_id } = req.body||{};
-  const db=loadDB(empresa_id); if(!db) return res.json({ok:false});
-  db.estado='activo'; db.bloqueado=false; saveDB(db); res.json({ok:true});
-});
-app.post('/api/admin/empresa/estado', (req,res)=>{
-  const { empresa_id, estado } = req.body||{};
-  const db=loadDB(empresa_id); if(!db) return res.json({ok:false});
-  db.estado=estado; db.bloqueado = (estado==='bloqueado'); saveDB(db); res.json({ok:true});
-});
-
-// ---------- WEBHOOK META ----------
-app.get('/webhook', (req,res)=>{
-  const mode=req.query['hub.mode'], token=req.query['hub.verify_token'], challenge=req.query['hub.challenge'];
-  if(mode==='subscribe' && token==='klido123') return res.status(200).send(challenge);
-  res.sendStatus(403);
-});
-app.post('/webhook', (req,res)=>{
-  try{
-    const body=req.body;
-    if(body.object==='whatsapp_business_account'){
-      for(const entry of body.entry||[]){
-        for(const change of entry.changes||[]){
-          const value=change.value||{};
-          for(const st of value.statuses||[]){
-            const mid=st.id; const nuevo = st.status;
-            for(const f of listDBFiles()){
-              try{
-                const db=JSON.parse(fs.readFileSync(path.join(DB,f),'utf8'));
-                let changed=false;
-                const upd=(arr)=>{
-                  for(const c of arr||[]){
-                    for(const h of c.historial||[]){
-                      if(h.message_id===mid){
-                        if(nuevo==='delivered') h.estado='entregado';
-                        if(nuevo==='read') h.estado='leido';
-                        if(nuevo==='failed') { h.estado='fallido'; h.error=st.errors?.[0]?.title||'Fallido'; }
-                        changed=true;
-                      }
-                    }
-                    if(changed){
-                      c.enviados=(c.historial||[]).filter(h=>['enviado','entregado','leido'].includes(h.estado)).length;
-                      c.fallidos=(c.historial||[]).filter(h=>h.estado==='fallido').length;
-                    }
-                  }
-                };
-                upd(db.cccampaigns); upd(db.campaigns);
-                if(changed) saveDB(db);
-              }catch{}
-            }
-          }
-          for(const msg of value.messages||[]){
-            const from=msg.from; const phoneId=value.metadata?.phone_number_id;
-            for(const f of listDBFiles()){
-              try{
-                const db=JSON.parse(fs.readFileSync(path.join(DB,f),'utf8'));
-                if(db.config?.phone!==phoneId && db.config?.phone) continue;
-                if(!db.chats) db.chats={};
-                if(!db.chats[from]) db.chats[from]={ id:from, nombre:from, mensajes:[], profile:{}, no_leidos:0 };
-                let texto='', type='text', media_url='', mime='', filename='';
-                if(msg.type==='text') texto=msg.text?.body||'';
-                else if(msg.type==='image'){ type='image'; texto=msg.image?.caption||'📷 Foto'; }
-                else if(msg.type==='audio'){ type='audio'; texto='🎤 Audio'; }
-                else if(msg.type==='video'){ type='video'; texto='🎥 Video'; }
-                else if(msg.type==='document'){ type='document'; texto='📄 Archivo'; filename=msg.document?.filename||''; }
-                else texto=msg.type||'';
-                db.chats[from].mensajes.push({ from:'cliente', texto, type, media_url, mime, filename, ts:Date.now() });
-                db.chats[from].no_leidos=(db.chats[from].no_leidos||0)+1;
-                saveDB(db);
-                break;
-              }catch{}
-            }
-          }
-        }
-      }
-    }
-  }catch(e){ console.log('webhook error',e.message); }
-  res.sendStatus(200);
-});
-
-app.listen(PORT, '0.0.0.0', ()=>{ console.log('KLIDO V268 corriendo en '+PORT+' DB:'+DB); });
