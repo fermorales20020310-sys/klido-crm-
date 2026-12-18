@@ -1,73 +1,31 @@
 // KLIDO V268 - SERVER COMPLETO - HISTORIAL UNIFICADO POR CORREO
-
 // Anteriores + Proximas - No borra nada de lo anterior
-
 // + AÑADIDO Y ALINEADO: Admin Plan/Aceptar/Bloquear + Reglas Planes Gmail/WhatsApp + Gmail Real con EMAIL_USER / EMAIL_PASS
-
 // + FIX: Correos por Resend (RESEND_API_KEY / RESEND_FROM) - Si no hay llave, usa Gmail como antes
-
 const express = require('express');
-
 const cors = require('cors');
-
 const fs = require('fs');
-
 const path = require('path');
-
 const multer = require('multer');
-
 const axios = require('axios');
-
 const nodemailer = require('nodemailer');
-
-
-
 const app = express();
-
-
-
 // ---------- HEALTHCHECK PARA RAILWAY - PARA QUE NO LO TUMBE ----------
-
 app.get('/health', (req,res)=>{ res.status(200).send('OK'); });
-
 app.get('/api/health', (req,res)=>{ res.json({ok:true, status:'OK', time: Date.now()}); });
-
-
-
 app.use(cors());
-
 app.use(express.json({ limit: '50mb' }));
-
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
-
-
-
 const PORT = process.env.PORT || 3000;
-
 const DB = process.env.DB_PATH || '/app/db';
-
 if(!fs.existsSync(DB)) fs.mkdirSync(DB, {recursive:true});
-
 const UPLOADS = path.join(DB, 'uploads');
-
 if(!fs.existsSync(UPLOADS)) fs.mkdirSync(UPLOADS, {recursive:true});
-
 app.use('/uploads', express.static(UPLOADS));
-
-
-
 const upload = multer({ dest: UPLOADS });
-
-
-
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@klidoapp.com.co';
-
 const ADMIN_PASS = process.env.ADMIN_PASS || 'KlidoAdmin2026*';
-
 const PUBLIC_URL = process.env.PUBLIC_URL || 'https://app.klidoapp.com.co';
-
-
-
 // ---------- GMAIL REAL - USA TUS VARIABLES EMAIL_USER / EMAIL_PASS QUE YA TIENES EN RAILWAY ----------
 
 const GMAIL_USER = process.env.EMAIL_USER || process.env.GMAIL_USER || process.env.SMTP_USER || '';
@@ -1139,17 +1097,11 @@ res.json({ok:true, campana:c, historial: c.historial||[]});
 app.post('/api/campaigns/toggle', (req,res)=>{
 
 const { empresa_id, id } = req.body||{};
-
 const db = loadDB(empresa_id); if(!db) return res.json({ok:false});
-
 const toggleIn = (arr)=>{
-
 const c = (arr||[]).find(x=>String(x.id)===String(id));
-
 if(c) c.status = c.status==='paused' ? 'running' : 'paused';
-
 };
-
 toggleIn(db.cccampaigns); toggleIn(db.campaigns);
 
 saveDB(db); res.json({ok:true});
@@ -1169,91 +1121,46 @@ db.campaigns = (db.campaigns||[]).filter(c=>String(c.id)!==String(id));
 saveDB(db); res.json({ok:true});
 
 });
-
-
-
 // ---------- HISTORIAL UNIFICADO POR CORREO - ANTERIORES + PROXIMAS ----------
-
 app.get('/api/mis-campanas/:email', (req,res)=>{
-
 try{
-
 const email = decodeURIComponent(req.params.email);
-
 const todas = getAllCampaignsByEmail(email);
-
 res.json({ ok:true, email, campanas: todas });
-
 }catch(e){ res.json({ok:false, error:e.message}); }
-
 });
-
 app.get('/api/mis-campanas/:email/:id/historial', (req,res)=>{
-
 try{
-
 const email = decodeURIComponent(req.params.email);
-
 const todas = getAllCampaignsByEmail(email);
-
 const c = todas.find(x=> String(x.id)===String(req.params.id));
-
 if(!c) return res.json({ok:false, error:'No encontrada'});
-
 res.json({ ok:true, campana:c, historial: c.historial||[] });
-
 }catch(e){ res.json({ok:false, error:e.message}); }
-
 });
-
-
-
 app.post('/api/mis-campanas/toggle', (req,res)=>{
-
 const { email, id } = req.body||{};
-
 const emailL = String(email||'').toLowerCase().trim();
-
 let found = false;
-
 for(const f of listDBFiles()){
-
 try{
-
 const db = JSON.parse(fs.readFileSync(path.join(DB,f),'utf8'));
-
 if(emailL && String(db.email||'').toLowerCase().trim() !== emailL) continue;
-
 let changed = false;
-
 const toggleIn = (arr)=>{
-
 const c = (arr||[]).find(x=>String(x.id)===String(id));
-
 if(c){ c.status = c.status==='paused' ? 'running' : 'paused'; changed=true; found=true; }
-
 };
-
 toggleIn(db.cccampaigns); toggleIn(db.campaigns);
-
 if(changed) saveDB(db);
-
 }catch{}
-
 }
-
 res.json({ok: found});
-
 });
-
 app.post('/api/mis-campanas/delete', (req,res)=>{
-
 const { email, id } = req.body||{};
-
 const emailL = String(email||'').toLowerCase().trim();
-
 let found = false;
-
 for(const f of li 
 
 
