@@ -1,7 +1,5 @@
-// KLIDO V268 - SERVER COMPLETO - HISTORIAL UNIFICADO POR CORREO
-// Anteriores + Proximas - No borra nada de lo anterior
-// + AÑADIDO Y ALINEADO: Admin Plan/Aceptar/Bloquear + Reglas Planes Gmail/WhatsApp + Gmail Real con EMAIL_USER / EMAIL_PASS
-// + FIX: Correos por Resend (RESEND_API_KEY / RESEND_FROM) - Si no hay llave, usa Gmail como antes
+// KLIDO V269 - SERVER COMPLETO CORREGIDO
+// Fix: template acoldespedida + header_image + sin clave admin por defecto
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
@@ -12,7 +10,6 @@ const nodemailer = require('nodemailer');
 
 const app = express();
 
-// ---------- HEALTHCHECK PARA RAILWAY - PARA QUE NO LO TUMBE ----------
 app.get('/health', (req,res)=>{ res.status(200).send('OK'); });
 app.get('/api/health', (req,res)=>{ res.json({ok:true, status:'OK', time: Date.now()}); });
 
@@ -30,10 +27,9 @@ app.use('/uploads', express.static(UPLOADS));
 const upload = multer({ dest: UPLOADS });
 
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@klidoapp.com.co';
-const ADMIN_PASS = process.env.ADMIN_PASS || 'KlidoAdmin2026*';
+const ADMIN_PASS = process.env.ADMIN_PASS || '';
 const PUBLIC_URL = process.env.PUBLIC_URL || 'https://app.klidoapp.com.co';
 
-// ---------- GMAIL REAL - USA TUS VARIABLES EMAIL_USER / EMAIL_PASS QUE YA TIENES EN RAILWAY ----------
 const GMAIL_USER = process.env.EMAIL_USER || process.env.GMAIL_USER || process.env.SMTP_USER || '';
 const GMAIL_PASS = process.env.EMAIL_PASS || process.env.GMAIL_PASS || process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '';
 
@@ -48,7 +44,6 @@ function getGmailTransporter(){
   return gmailTransporter;
 }
 
-// ---------- ENVIO CORREO - RESEND PRIMERO, GMAIL RESPALDO ----------
 async function enviarCorreoReal(to, subject, htmlBody, textBody){
   const RESEND_KEY = process.env.RESEND_API_KEY || '';
   if(RESEND_KEY){
@@ -77,7 +72,6 @@ async function enviarCorreoReal(to, subject, htmlBody, textBody){
   });
 }
 
-// ---------- UTILS ----------
 function dbPath(eid){ return path.join(DB, String(eid).replace(/[^a-zA-Z0-9@._-]/g,'_') + '.json'); }
 function listDBFiles(){ try{ return fs.readdirSync(DB).filter(f=>f.endsWith('.json')); }catch{ return []; } }
 function loadDB(eid){
@@ -97,7 +91,6 @@ function getPlanInfo(plan){
   return { plan:'basico', asesores:2, envios:1, mensajes:'1000', ia:false, gmail:false, llamadas:false, nombre:'Básico' };
 }
 
-// ---------- CAMPAÑAS - NORMALIZADOR (para antiguas) ----------
 function normalizeCampaign(c){
   if(!c) return null;
   const historialRaw = c.historial || c.detalle || c.numeros_detalle || c.results || [];
@@ -141,6 +134,8 @@ function normalizeCampaign(c){
     tipo: (c.tipo || c.type || 'whatsapp').toLowerCase(),
     template_name: c.template_name || c.template || c.plantilla || '',
     template_lang: c.template_lang || c.language || 'es',
+    header_image: c.header_image || '',
+    variables: c.variables || [],
     gmail_subject: c.gmail_subject || c.asunto || '',
     gmail_body: c.gmail_body || c.gmail_html || c.cuerpo || '',
     total, enviados, fallidos,
@@ -165,7 +160,6 @@ function getAllCampaigns(db){
   return all.filter(Boolean);
 }
 
-// ---------- HISTORIAL UNIFICADO POR CORREO - ANTERIORES + PROXIMAS ----------
 function getAllCampaignsByEmail(email){
   const emailL = String(email||'').toLowerCase().trim();
   let todas = [];
@@ -187,7 +181,6 @@ function getAllCampaignsByEmail(email){
   return todas;
 }
 
-// ---------- STATIC - ARREGLADO PARA HEALTHCHECK ----------
 app.use(express.static(path.join(__dirname,'public')));
 app.get('/', (req,res)=>{
   const f = path.join(__dirname,'public','index.html');
@@ -205,7 +198,6 @@ app.get('/admin', (req,res)=>{
   return res.status(200).send('KLIDO ADMIN OK');
 });
 
-// ---------- AUTH / REGISTRO ----------
 app.post('/api/registro', (req,res)=>{
   const { nombre, email, pass, plan } = req.body||{};
   if(!email || !pass) return res.json({ok:false, error:'Email y contraseña requeridos'});
@@ -226,7 +218,7 @@ app.post('/api/registro', (req,res)=>{
 app.post('/api/login', (req,res)=>{
   const { email, pass } = req.body||{};
   const emailL = String(email||'').toLowerCase().trim();
-  if((emailL===ADMIN_EMAIL.toLowerCase() || emailL==='admin@klido.com' || emailL==='admin@klidoapp.com') && pass===ADMIN_PASS) return res.json({ok:true, empresa_id:'admin', user:{email:emailL, rol:'admin'}, is_admin_panel:true});
+  if(ADMIN_PASS && (emailL===ADMIN_EMAIL.toLowerCase() || emailL==='admin@klido.com' || emailL==='admin@klidoapp.com') && pass===ADMIN_PASS) return res.json({ok:true, empresa_id:'admin', user:{email:emailL, rol:'admin'}, is_admin_panel:true});
   for(const f of listDBFiles()){
     try{
       const db = JSON.parse(fs.readFileSync(path.join(DB,f),'utf8'));
@@ -244,7 +236,6 @@ app.post('/api/login', (req,res)=>{
   res.json({ok:false, error:'Credenciales incorrectas'});
 });
 
-// ---------- EMPRESA ----------
 app.get('/api/empresa/info/:eid', (req,res)=>{
   const db = loadDB(req.params.eid);
   if(!db) return res.json({ok:false, error:'No encontrada'});
@@ -261,7 +252,6 @@ app.get('/api/empresas', (req,res)=>{
   res.json(list);
 });
 
-// ---------- CHATS / MENSAJES ----------
 app.get('/api/chats/:eid/:rol', (req,res)=>{
   const db = loadDB(req.params.eid); if(!db) return res.json([]);
   const chats = Object.values(db.chats||{});
@@ -332,7 +322,6 @@ app.post('/api/chat/tag/remove', (req,res)=>{
   saveDB(db); res.json({ok:true});
 });
 
-// ---------- CONFIG ----------
 app.get('/api/config/:eid', (req,res)=>{
   const db = loadDB(req.params.eid); if(!db) return res.json({is_admin:false, config:{}});
   const is_admin = req.query.role==='admin';
@@ -345,7 +334,6 @@ app.post('/api/config/api', (req,res)=>{
   saveDB(db); res.json({ok:true});
 });
 
-// ---------- CALENDAR ----------
 app.get('/api/calendar/:eid', (req,res)=>{
   const db = loadDB(req.params.eid); if(!db) return res.json([]);
   res.json(db.calendar||[]);
@@ -372,7 +360,6 @@ app.post('/api/calendar/delete', (req,res)=>{
   saveDB(db); res.json({ok:true});
 });
 
-// ---------- STATS / METRICS / EQUIPO ----------
 app.get('/api/stats/:eid', (req,res)=>{
   const db = loadDB(req.params.eid); if(!db) return res.json({});
   const chats = Object.values(db.chats||{});
@@ -408,7 +395,6 @@ app.post('/api/equipo/remove', (req,res)=>{
   saveDB(db); res.json({ok:true});
 });
 
-// ---------- TEMPLATES ----------
 app.get('/api/templates/:eid', async (req,res)=>{
   const db = loadDB(req.params.eid);
   if(!db) return res.json({templates:[]});
@@ -422,7 +408,6 @@ app.get('/api/templates/:eid', async (req,res)=>{
   res.json({ templates: db.templates_cache||[] });
 });
 
-// ---------- CAMPAÑAS - ALINEADO CON REGLAS DE PLANES ----------
 app.post('/api/campaigns/create', async (req,res)=>{
   const { empresa_id, nombre, tipo, numeros, emails, correos, destinatarios, template_name, template_lang, variables, header_image, gmail_subject, gmail_body, gmail_html } = req.body||{};
   const db = loadDB(empresa_id);
@@ -464,7 +449,7 @@ app.post('/api/campaigns/create', async (req,res)=>{
     id: 'camp_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),
     nombre: nombre||'Campaña',
     tipo: esGmail ? 'gmail' : 'whatsapp',
-    template_name: esGmail ? '' : (template_name||''),
+    template_name: esGmail ? '' : String(template_name||'').trim(),
     template_lang: template_lang||'es',
     variables: variables||[],
     header_image: header_image||'',
@@ -514,19 +499,54 @@ async function enviarCampana(empresa_id, campId){
           await enviarCorreoReal(to, subject, bodyHtml, bodyText);
           h.estado='enviado'; h.ts=Date.now();
         } else {
-          if(db.config?.token && db.config?.phone){
-            const templateName = String(cNow.template_name || '').toLowerCase().includes('acol') ? 'acol despedida' : cNow.template_name;
-            const body = { messaging_product:'whatsapp', to:h.numero, type:'template', template:{ name: templateName, language:{ code: cNow.template_lang||'es' } } };
-            if((cNow.variables||[]).length) body.template.components=[{ type:'body', parameters: (cNow.variables||[]).map(v=>({type:'text', text:String(v||'')})) }];
-            const r = await axios.post(`https://graph.facebook.com/v21.0/${db.config.phone}/messages`, body, { headers:{ Authorization:`Bearer ${db.config.token}`, 'Content-Type':'application/json' } });
-            h.estado='enviado'; h.message_id=r.data.messages?.[0]?.id||''; h.ts=Date.now();
+          const dbCfg = loadDB(empresa_id) || db;
+          if(dbCfg.config?.token && dbCfg.config?.phone){
+            const templateName = String(cNow.template_name || '').trim();
+            const components = [];
+
+            if(cNow.header_image){
+              const img = String(cNow.header_image).trim();
+              const isUrl = /^https?:\/\//i.test(img);
+              components.push({
+                type:'header',
+                parameters:[{
+                  type:'image',
+                  image: isUrl ? { link: img } : { id: img }
+                }]
+              });
+            }
+
+            if((cNow.variables||[]).length){
+              components.push({
+                type:'body',
+                parameters:(cNow.variables||[]).map(v=>({type:'text', text:String(v||'')}))
+              });
+            }
+
+            const body = {
+              messaging_product:'whatsapp',
+              to:h.numero,
+              type:'template',
+              template:{
+                name: templateName,
+                language:{ code: cNow.template_lang||'es' },
+                ...(components.length ? { components } : {})
+              }
+            };
+            const r = await axios.post(`https://graph.facebook.com/v21.0/${dbCfg.config.phone}/messages`, body, { headers:{ Authorization:`Bearer ${dbCfg.config.token}`, 'Content-Type':'application/json' } });
+            h.estado='enviado'; h.message_id=r.data.messages?.[0]?.id||''; h.ts=Date.now(); h.error='';
           } else {
             h.estado='fallido'; h.error='Sin Token / Phone configurado'; h.ts=Date.now();
           }
         }
       }catch(e){
-        h.estado='fallido'; h.error=e.response?.data?.error?.message || e.message; h.ts=Date.now();
-        console.log('Error envio', h.email||h.numero, e.message);
+        const metaErr = e.response?.data?.error;
+        h.estado='fallido';
+        h.error = metaErr
+          ? `${metaErr.code || ''} ${metaErr.message || ''} ${metaErr.error_data?.details || ''}`.trim()
+          : e.message;
+        h.ts=Date.now();
+        console.log('Error envio', h.email||h.numero, e.response?.data || e.message);
       }
       await new Promise(r=>setTimeout(r, 800));
     }
@@ -586,7 +606,6 @@ app.post('/api/campaigns/delete', (req,res)=>{
   saveDB(db); res.json({ok:true});
 });
 
-// ---------- HISTORIAL UNIFICADO POR CORREO - ANTERIORES + PROXIMAS ----------
 app.get('/api/mis-campanas/:email', (req,res)=>{
   try{
     const email = decodeURIComponent(req.params.email);
