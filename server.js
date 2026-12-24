@@ -1,5 +1,5 @@
-// KLIDO V270 - SERVER COMPLETO CORREGIDO
-// Fix: variables vacias 131008 + header_image invalido + template acoldespedida
+// KLIDO V271 - SERVER COMPLETO CORREGIDO
+// Fix: variables vacias 131008 + video acolfindeano en header
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
@@ -28,7 +28,7 @@ const upload = multer({ dest: UPLOADS });
 
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@klidoapp.com.co';
 const ADMIN_PASS = process.env.ADMIN_PASS || '';
-const PUBLIC_URL = process.env.PUBLIC_URL || 'https://app.klidoapp.com.co';
+const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://app.klidoapp.com.co').replace(/\/+$/,'');
 
 const GMAIL_USER = process.env.EMAIL_USER || process.env.GMAIL_USER || process.env.SMTP_USER || '';
 const GMAIL_PASS = process.env.EMAIL_PASS || process.env.GMAIL_PASS || process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '';
@@ -91,7 +91,6 @@ function getPlanInfo(plan){
   return { plan:'basico', asesores:2, envios:1, mensajes:'1000', ia:false, gmail:false, llamadas:false, nombre:'Básico' };
 }
 
-// ---------- FIX 131008: LIMPIAR VARIABLES ----------
 function limpiarVariables(variables){
   let arr = variables;
   if(typeof arr === 'string'){
@@ -201,6 +200,16 @@ function getAllCampaignsByEmail(email){
   todas.sort((a,b)=> (b.creado||0)-(a.creado||0));
   return todas;
 }
+
+// ---------- VIDEO ACOL: sirve acolfindeano.mp3 como video/mp4 ----------
+app.get('/acolfindeano.mp4', (req,res)=>{
+  const mp4 = path.join(__dirname,'public','acolfindeano.mp4');
+  const mp3 = path.join(__dirname,'public','acolfindeano.mp3');
+  const file = fs.existsSync(mp4) ? mp4 : (fs.existsSync(mp3) ? mp3 : null);
+  if(!file) return res.status(404).send('Video no encontrado en public');
+  res.setHeader('Content-Type','video/mp4');
+  return res.sendFile(file);
+});
 
 app.use(express.static(path.join(__dirname,'public')));
 app.get('/', (req,res)=>{
@@ -525,15 +534,20 @@ async function enviarCampana(empresa_id, campId){
             const templateName = String(cNow.template_name || '').trim();
             const components = [];
 
-            const img = headerImageValida(cNow.header_image);
-            if(img){
-              const isUrl = /^https?:\/\//i.test(img);
+            let media = headerImageValida(cNow.header_image);
+            if(!media && templateName.toLowerCase().includes('acol')){
+              media = `${PUBLIC_URL}/acolfindeano.mp4`;
+            }
+
+            if(media){
+              const isUrl = /^https?:\/\//i.test(media);
+              const esVideo = /\.(mp4|3gp)($|\?)/i.test(media);
               components.push({
                 type:'header',
-                parameters:[{
-                  type:'image',
-                  image: isUrl ? { link: img } : { id: img }
-                }]
+                parameters:[ esVideo
+                  ? { type:'video', video: isUrl ? { link: media } : { id: media } }
+                  : { type:'image', image: isUrl ? { link: media } : { id: media } }
+                ]
               });
             }
 
