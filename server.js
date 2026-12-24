@@ -1,5 +1,5 @@
-// KLIDO V269 - SERVER COMPLETO CORREGIDO
-// Fix: template acoldespedida + header_image + sin clave admin por defecto
+// KLIDO V270 - SERVER COMPLETO CORREGIDO
+// Fix: variables vacias 131008 + header_image invalido + template acoldespedida
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
@@ -91,6 +91,27 @@ function getPlanInfo(plan){
   return { plan:'basico', asesores:2, envios:1, mensajes:'1000', ia:false, gmail:false, llamadas:false, nombre:'Básico' };
 }
 
+// ---------- FIX 131008: LIMPIAR VARIABLES ----------
+function limpiarVariables(variables){
+  let arr = variables;
+  if(typeof arr === 'string'){
+    arr = arr.trim() ? arr.split(',') : [];
+  }
+  if(!Array.isArray(arr)) return [];
+  return arr.map(v=>{
+    if(v === null || v === undefined) return '';
+    if(typeof v === 'object') return String(v.text ?? v.valor ?? v.value ?? '').trim();
+    return String(v).trim();
+  }).filter(v=>v.length > 0);
+}
+function headerImageValida(header_image){
+  const img = String(header_image || '').trim();
+  if(!img) return '';
+  if(/^https?:\/\//i.test(img)) return img;
+  if(/^\d{10,}$/.test(img)) return img;
+  return '';
+}
+
 function normalizeCampaign(c){
   if(!c) return null;
   const historialRaw = c.historial || c.detalle || c.numeros_detalle || c.results || [];
@@ -135,7 +156,7 @@ function normalizeCampaign(c){
     template_name: c.template_name || c.template || c.plantilla || '',
     template_lang: c.template_lang || c.language || 'es',
     header_image: c.header_image || '',
-    variables: c.variables || [],
+    variables: limpiarVariables(c.variables || []),
     gmail_subject: c.gmail_subject || c.asunto || '',
     gmail_body: c.gmail_body || c.gmail_html || c.cuerpo || '',
     total, enviados, fallidos,
@@ -451,8 +472,8 @@ app.post('/api/campaigns/create', async (req,res)=>{
     tipo: esGmail ? 'gmail' : 'whatsapp',
     template_name: esGmail ? '' : String(template_name||'').trim(),
     template_lang: template_lang||'es',
-    variables: variables||[],
-    header_image: header_image||'',
+    variables: limpiarVariables(variables),
+    header_image: headerImageValida(header_image),
     gmail_subject: esGmail ? (gmail_subject || nombre || '') : '',
     gmail_body: esGmail ? (gmail_body || gmail_html || '') : '',
     gmail_html: esGmail ? (gmail_html || gmail_body || '') : '',
@@ -504,8 +525,8 @@ async function enviarCampana(empresa_id, campId){
             const templateName = String(cNow.template_name || '').trim();
             const components = [];
 
-            if(cNow.header_image){
-              const img = String(cNow.header_image).trim();
+            const img = headerImageValida(cNow.header_image);
+            if(img){
               const isUrl = /^https?:\/\//i.test(img);
               components.push({
                 type:'header',
@@ -516,10 +537,11 @@ async function enviarCampana(empresa_id, campId){
               });
             }
 
-            if((cNow.variables||[]).length){
+            const variablesLimpias = limpiarVariables(cNow.variables);
+            if(variablesLimpias.length){
               components.push({
                 type:'body',
-                parameters:(cNow.variables||[]).map(v=>({type:'text', text:String(v||'')}))
+                parameters: variablesLimpias.map(v=>({type:'text', text:v}))
               });
             }
 
@@ -533,6 +555,7 @@ async function enviarCampana(empresa_id, campId){
                 ...(components.length ? { components } : {})
               }
             };
+            console.log('Enviando plantilla', templateName, 'a', h.numero, 'components', JSON.stringify(components));
             const r = await axios.post(`https://graph.facebook.com/v21.0/${dbCfg.config.phone}/messages`, body, { headers:{ Authorization:`Bearer ${dbCfg.config.token}`, 'Content-Type':'application/json' } });
             h.estado='enviado'; h.message_id=r.data.messages?.[0]?.id||''; h.ts=Date.now(); h.error='';
           } else {
