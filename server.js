@@ -1,5 +1,5 @@
-// KLIDO V271 - SERVER COMPLETO CORREGIDO
-// Fix: variables vacias 131008 + video acolfindeano en header
+// KLIDO V272 - SERVER COMPLETO CORREGIDO
+// Fix: no se queda en enviando + timeout Meta + guarda por mensaje + reanuda al arrancar
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
@@ -93,9 +93,7 @@ function getPlanInfo(plan){
 
 function limpiarVariables(variables){
   let arr = variables;
-  if(typeof arr === 'string'){
-    arr = arr.trim() ? arr.split(',') : [];
-  }
+  if(typeof arr === 'string') arr = arr.trim() ? arr.split(',') : [];
   if(!Array.isArray(arr)) return [];
   return arr.map(v=>{
     if(v === null || v === undefined) return '';
@@ -146,8 +144,9 @@ function normalizeCampaign(c){
     for(let i=0;i<(c.enviados||0);i++) historial.push({ numero:'', estado:'enviado', error:'', message_id:'', ts:c.creado||Date.now(), legacy:true });
   }
   const total = c.total || c.total_contactos || c.total_numeros || (Array.isArray(c.numeros)?c.numeros.length:0) || (Array.isArray(c.emails)?c.emails.length:0) || historial.length || 0;
-  const enviados = c.enviados || c.sent || historial.filter(h=>['enviado','entregado','leido'].includes(h.estado)).length || 0;
-  const fallidos = c.fallidos || c.failed || historial.filter(h=>h.estado==='fallido').length || 0;
+  const enviados = historial.filter(h=>['enviado','entregado','leido'].includes(h.estado)).length || c.enviados || c.sent || 0;
+  const fallidos = historial.filter(h=>h.estado==='fallido').length || c.fallidos || c.failed || 0;
+  const pendientes = historial.filter(h=>h.estado==='pendiente').length;
   return {
     id: c.id || c._id || ('camp_'+Date.now()+'_'+Math.random().toString(36).slice(2,7)),
     nombre: c.nombre || c.name || 'Campaña',
@@ -159,12 +158,12 @@ function normalizeCampaign(c){
     gmail_subject: c.gmail_subject || c.asunto || '',
     gmail_body: c.gmail_body || c.gmail_html || c.cuerpo || '',
     total, enviados, fallidos,
-    status: c.status || c.estado || (enviados>=total && total>0 ? 'completed' : 'running'),
+    status: pendientes===0 && total>0 ? 'completed' : (c.status || c.estado || 'running'),
     creado: c.creado || c.created_at || c.fecha || Date.now(),
     numeros: c.numeros || [],
     emails: c.emails || [],
     historial,
-    resumen: { total, enviados, fallidos, pendientes: Math.max(0, total - enviados - fallidos) },
+    resumen: { total, enviados, fallidos, pendientes },
     porcentaje: total ? Math.round((enviados/total)*100) : 0,
     legacy: !!(c.legacy||c.legacy_reconstruido),
     legacy_reconstruido: !!(c.legacy||c.legacy_reconstruido)
@@ -201,7 +200,6 @@ function getAllCampaignsByEmail(email){
   return todas;
 }
 
-// ---------- VIDEO ACOL: sirve acolfindeano.mp3 como video/mp4 ----------
 app.get('/acolfindeano.mp4', (req,res)=>{
   const mp4 = path.join(__dirname,'public','acolfindeano.mp4');
   const mp3 = path.join(__dirname,'public','acolfindeano.mp3');
@@ -235,9 +233,7 @@ app.post('/api/registro', (req,res)=>{
   const db = {
     empresa_id: eid, email: email.toLowerCase(), nombre: nombre||email, pass,
     plan: (plan||'basico').toLowerCase(), plan_info: getPlanInfo(plan||'basico'),
-    creado: Date.now(),
-    estado: 'pendiente',
-    bloqueado: false,
+    creado: Date.now(), estado: 'pendiente', bloqueado: false,
     config: { phone:'', waba:'', token:'' },
     usuarios: [{ email: email.toLowerCase(), pass, rol:'admin' }],
     chats: {}, campaigns: [], ccampaigns: [], calendar: [], templates_cache: []
@@ -302,7 +298,7 @@ app.post('/api/mensaje/enviar', async (req,res)=>{
   saveDB(db);
   try{
     if(db.config?.token && db.config?.phone){
-      await axios.post(`https://graph.facebook.com/v21.0/${db.config.phone}/messages`, { messaging_product:'whatsapp', to:chat_id, type:'text', text:{body:texto} }, { headers:{ Authorization:`Bearer ${db.config.token}`, 'Content-Type':'application/json' } });
+      await axios.post(`https://graph.facebook.com/v21.0/${db.config.phone}/messages`, { messaging_product:'whatsapp', to:chat_id, type:'text', text:{body:texto} }, { headers:{ Authorization:`Bearer ${db.config.token}`, 'Content-Type':'application/json' }, timeout:30000 });
     }
   }catch(e){ console.log('Meta send error', e.response?.data||e.message); }
   res.json({ok:true});
@@ -430,7 +426,7 @@ app.get('/api/templates/:eid', async (req,res)=>{
   if(!db) return res.json({templates:[]});
   try{
     if(db.config?.token && db.config?.waba){
-      const r = await axios.get(`https://graph.facebook.com/v21.0/${db.config.waba}/message_templates?limit=100`, { headers:{ Authorization:`Bearer ${db.config.token}` } });
+      const r = await axios.get(`https://graph.facebook.com/v21.0/${db.config.waba}/message_templates?limit=100`, { headers:{ Authorization:`Bearer ${db.config.token}` }, timeout:30000 });
       const templates = (r.data.data||[]).filter(t=>t.status==='APPROVED');
       return res.json({ templates });
     }
@@ -504,20 +500,61 @@ app.post('/api/campaigns/create', async (req,res)=>{
   res.json({ok:true, id: camp.id});
 });
 
+const campanasEnCurso = new Set();
+
 async function enviarCampana(empresa_id, campId){
-  const db = loadDB(empresa_id); if(!db) return;
-  const findCamp = (arr)=> (arr||[]).find(c=>String(c.id)===String(campId));
-  let camp = findCamp(db.cccampaigns) || findCamp(db.campaigns);
-  if(!camp) return;
+  const key = empresa_id + ':' + campId;
+  if(campanasEnCurso.has(key)){
+    console.log('Campaña ya en curso, no duplico', key);
+    return;
+  }
+  campanasEnCurso.add(key);
+  try{
+    await enviarCampanaInterna(empresa_id, campId);
+  }finally{
+    campanasEnCurso.delete(key);
+  }
+}
+
+function guardarProgreso(empresa_id, campId, historial){
+  const db2 = loadDB(empresa_id);
+  if(!db2) return;
+  const updateIn = (arr)=>{
+    const cc = (arr||[]).find(c=>String(c.id)===String(campId));
+    if(cc){
+      cc.historial = historial;
+      cc.enviados = historial.filter(h=>['enviado','entregado','leido'].includes(h.estado)).length;
+      cc.fallidos = historial.filter(h=>h.estado==='fallido').length;
+      cc.status = historial.every(h=>h.estado!=='pendiente') ? 'completed' : (cc.status==='paused' ? 'paused' : 'running');
+    }
+  };
+  updateIn(db2.cccampaigns);
+  updateIn(db2.campaigns);
+  saveDB(db2);
+}
+
+async function enviarCampanaInterna(empresa_id, campId){
   const BATCH = 50;
-  let idx = (camp.historial||[]).findIndex(h=>h.estado==='pendiente');
-  while(idx!==-1){
+  const ESPERA_ENTRE_LOTES = Number(process.env.CAMPAIGN_BATCH_WAIT_MS || 5000);
+
+  while(true){
     const campNow = loadDB(empresa_id);
+    if(!campNow) return;
     const cNow = (campNow.cccampaigns||[]).find(c=>String(c.id)===String(campId)) || (campNow.campaigns||[]).find(c=>String(c.id)===String(campId));
-    if(!cNow || cNow.status==='paused'){ await new Promise(r=>setTimeout(r, 10000)); continue; }
-    if(cNow.status==='deleted') break;
-    const batch = cNow.historial.filter(h=>h.estado==='pendiente').slice(0,BATCH);
-    if(batch.length===0) break;
+    if(!cNow) return;
+    if(cNow.status==='deleted') return;
+    if(cNow.status==='paused'){
+      console.log('Campaña pausada', campId);
+      return;
+    }
+
+    const batch = (cNow.historial||[]).filter(h=>h.estado==='pendiente').slice(0,BATCH);
+    if(batch.length===0){
+      guardarProgreso(empresa_id, campId, cNow.historial || []);
+      console.log('Campaña terminada', campId);
+      return;
+    }
+
     for(const h of batch){
       try{
         if(cNow.tipo==='gmail'){
@@ -527,9 +564,9 @@ async function enviarCampana(empresa_id, campId){
           const bodyHtml = `<div style="font-family:Arial,sans-serif;white-space:pre-wrap">${String(bodyText).replace(/\n/g,'<br>')}</div>`;
           if(!to || !to.includes('@')) throw new Error('Correo inválido: '+to);
           await enviarCorreoReal(to, subject, bodyHtml, bodyText);
-          h.estado='enviado'; h.ts=Date.now();
+          h.estado='enviado'; h.ts=Date.now(); h.error='';
         } else {
-          const dbCfg = loadDB(empresa_id) || db;
+          const dbCfg = loadDB(empresa_id) || campNow;
           if(dbCfg.config?.token && dbCfg.config?.phone){
             const templateName = String(cNow.template_name || '').trim();
             const components = [];
@@ -570,8 +607,16 @@ async function enviarCampana(empresa_id, campId){
               }
             };
             console.log('Enviando plantilla', templateName, 'a', h.numero, 'components', JSON.stringify(components));
-            const r = await axios.post(`https://graph.facebook.com/v21.0/${dbCfg.config.phone}/messages`, body, { headers:{ Authorization:`Bearer ${dbCfg.config.token}`, 'Content-Type':'application/json' } });
-            h.estado='enviado'; h.message_id=r.data.messages?.[0]?.id||''; h.ts=Date.now(); h.error='';
+            const r = await axios.post(
+              `https://graph.facebook.com/v21.0/${dbCfg.config.phone}/messages`,
+              body,
+              { headers:{ Authorization:`Bearer ${dbCfg.config.token}`, 'Content-Type':'application/json' }, timeout:30000 }
+            );
+            h.estado='enviado';
+            h.message_id=r.data.messages?.[0]?.id||'';
+            h.ts=Date.now();
+            h.error='';
+            console.log('OK enviado', h.numero, h.message_id);
           } else {
             h.estado='fallido'; h.error='Sin Token / Phone configurado'; h.ts=Date.now();
           }
@@ -585,24 +630,36 @@ async function enviarCampana(empresa_id, campId){
         h.ts=Date.now();
         console.log('Error envio', h.email||h.numero, e.response?.data || e.message);
       }
+
+      guardarProgreso(empresa_id, campId, cNow.historial);
       await new Promise(r=>setTimeout(r, 800));
     }
-    const db2 = loadDB(empresa_id);
-    const updateIn = (arr)=>{
-      const cc = (arr||[]).find(c=>String(c.id)===String(campId));
-      if(cc){
-        cc.historial = cNow.historial;
-        cc.enviados = cNow.historial.filter(h=>['enviado','entregado','leido'].includes(h.estado)).length;
-        cc.fallidos = cNow.historial.filter(h=>h.estado==='fallido').length;
-        cc.status = cNow.historial.every(h=>h.estado!=='pendiente') ? 'completed' : 'running';
-      }
-    };
-    updateIn(db2.cccampaigns); updateIn(db2.campaigns);
-    saveDB(db2);
-    const quedan = cNow.historial.filter(h=>h.estado==='pendiente').length;
+
+    const quedan = (cNow.historial||[]).filter(h=>h.estado==='pendiente').length;
     if(quedan>0){
-      await new Promise(r=>setTimeout(r, 4*60*60*1000));
-    } else break;
+      console.log('Lote terminado, quedan', quedan, 'espero', ESPERA_ENTRE_LOTES, 'ms');
+      await new Promise(r=>setTimeout(r, ESPERA_ENTRE_LOTES));
+    }
+  }
+}
+
+function reanudarCampanasPendientes(){
+  for(const f of listDBFiles()){
+    try{
+      const db = JSON.parse(fs.readFileSync(path.join(DB,f),'utf8'));
+      const vistas = new Set();
+      for(const c of getAllCampaigns(db)){
+        if(!c || vistas.has(String(c.id))) continue;
+        vistas.add(String(c.id));
+        const pendientes = (c.historial||[]).some(h=>h.estado==='pendiente');
+        if(pendientes && c.status!=='paused' && c.status!=='deleted' && c.status!=='completed'){
+          console.log('Reanudando campaña pendiente', c.id, db.empresa_id);
+          enviarCampana(db.empresa_id, c.id).catch(e=>console.log('camp resume error', e.message));
+        }
+      }
+    }catch(e){
+      console.log('Error reanudando campañas', e.message);
+    }
   }
 }
 
@@ -628,12 +685,20 @@ app.get('/api/campaigns/:eid/:id/historial', (req,res)=>{
 app.post('/api/campaigns/toggle', (req,res)=>{
   const { empresa_id, id } = req.body||{};
   const db = loadDB(empresa_id); if(!db) return res.json({ok:false});
+  let nuevoEstado = '';
   const toggleIn = (arr)=>{
     const c = (arr||[]).find(x=>String(x.id)===String(id));
-    if(c) c.status = c.status==='paused' ? 'running' : 'paused';
+    if(c){
+      c.status = c.status==='paused' ? 'running' : 'paused';
+      nuevoEstado = c.status;
+    }
   };
   toggleIn(db.cccampaigns); toggleIn(db.campaigns);
-  saveDB(db); res.json({ok:true});
+  saveDB(db);
+  if(nuevoEstado==='running'){
+    enviarCampana(empresa_id, id).catch(e=>console.log('camp toggle error',e.message));
+  }
+  res.json({ok:true, status:nuevoEstado});
 });
 app.post('/api/campaigns/delete', (req,res)=>{
   const { empresa_id, id } = req.body||{};
@@ -664,6 +729,8 @@ app.post('/api/mis-campanas/toggle', (req,res)=>{
   const { email, id } = req.body||{};
   const emailL = String(email||'').toLowerCase().trim();
   let found = false;
+  let empresaReanudar = '';
+  let nuevoEstado = '';
   for(const f of listDBFiles()){
     try{
       const db = JSON.parse(fs.readFileSync(path.join(DB,f),'utf8'));
@@ -671,13 +738,24 @@ app.post('/api/mis-campanas/toggle', (req,res)=>{
       let changed = false;
       const toggleIn = (arr)=>{
         const c = (arr||[]).find(x=>String(x.id)===String(id));
-        if(c){ c.status = c.status==='paused' ? 'running' : 'paused'; changed=true; found=true; }
+        if(c){
+          c.status = c.status==='paused' ? 'running' : 'paused';
+          nuevoEstado = c.status;
+          changed=true;
+          found=true;
+        }
       };
       toggleIn(db.cccampaigns); toggleIn(db.campaigns);
-      if(changed) saveDB(db);
+      if(changed){
+        saveDB(db);
+        if(nuevoEstado==='running') empresaReanudar = db.empresa_id;
+      }
     }catch{}
   }
-  res.json({ok: found});
+  if(empresaReanudar){
+    enviarCampana(empresaReanudar, id).catch(e=>console.log('camp toggle error',e.message));
+  }
+  res.json({ok: found, status:nuevoEstado});
 });
 app.post('/api/mis-campanas/delete', (req,res)=>{
   const { email, id } = req.body||{};
@@ -696,4 +774,7 @@ app.post('/api/mis-campanas/delete', (req,res)=>{
   res.json({ok: found});
 });
 
-app.listen(PORT, ()=>{ console.log('KLIDO listening on', PORT); });
+app.listen(PORT, ()=>{
+  console.log('KLIDO listening on', PORT);
+  setTimeout(reanudarCampanasPendientes, 3000);
+});
