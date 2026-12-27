@@ -1,5 +1,6 @@
-// KLIDO V273 - SERVER COMPLETO CORREGIDO
-// Fix: acolfin.mp4 + idioma es_CO en acol_finde_a + webhook estados Meta
+// KLIDO V274 - SERVER COMPLETO CORREGIDO
+// Fix: sirve el video real de WhatsApp en public como /acolfin.mp4
+// Fix anterior: idioma es_CO en acol_finde_a + webhook estados Meta
 // Fix anterior: no se queda en enviando + timeout Meta + guarda por mensaje + reanuda al arrancar
 const express = require('express');
 const cors = require('cors');
@@ -201,24 +202,39 @@ function getAllCampaignsByEmail(email){
   return todas;
 }
 
-app.get('/acolfin.mp4', (req,res)=>{
-  const file = path.join(__dirname,'public','acolfin.mp4');
-  if(!fs.existsSync(file)) return res.status(404).send('acolfin.mp4 no encontrado en public');
-  res.setHeader('Content-Type','video/mp4');
-  res.setHeader('Accept-Ranges','bytes');
-  return res.sendFile(file);
-});
+// ---------- VIDEO ACOL: busca el video real en public ----------
+// Prioridad: el video de WhatsApp que ya esta subido en public.
+// El acolfin.mp4 viejo era solo audio, por eso va de ultimo.
+function buscarVideoAcol(){
+  const publicDir = path.join(__dirname,'public');
+  const candidatos = [
+    'WhatsApp Video 2026-12-24 at 9.21.53 AM.mp4',
+    'acolfin.mp4',
+    'acolfindeano.mp4'
+  ];
+  for(const nombre of candidatos){
+    const p = path.join(publicDir, nombre);
+    if(fs.existsSync(p)) return p;
+  }
+  // Respaldo: cualquier otro .mp4 que haya en public
+  try{
+    const mp4s = fs.readdirSync(publicDir).filter(f=>/\.mp4$/i.test(f));
+    if(mp4s.length) return path.join(publicDir, mp4s[0]);
+  }catch{}
+  return null;
+}
 
-app.get('/acolfindeano.mp4', (req,res)=>{
-  const nuevo = path.join(__dirname,'public','acolfin.mp4');
-  const mp4 = path.join(__dirname,'public','acolfindeano.mp4');
-  const mp3 = path.join(__dirname,'public','acolfindeano.mp3');
-  const file = fs.existsSync(nuevo) ? nuevo : (fs.existsSync(mp4) ? mp4 : (fs.existsSync(mp3) ? mp3 : null));
+function servirVideoAcol(req,res){
+  const file = buscarVideoAcol();
   if(!file) return res.status(404).send('Video no encontrado en public');
+  console.log('Sirviendo video acol:', path.basename(file));
   res.setHeader('Content-Type','video/mp4');
   res.setHeader('Accept-Ranges','bytes');
   return res.sendFile(file);
-});
+}
+
+app.get('/acolfin.mp4', servirVideoAcol);
+app.get('/acolfindeano.mp4', servirVideoAcol);
 
 app.use(express.static(path.join(__dirname,'public')));
 app.get('/', (req,res)=>{
@@ -816,5 +832,7 @@ app.post('/webhook', (req,res)=>{
 
 app.listen(PORT, ()=>{
   console.log('KLIDO listening on', PORT);
+  const v = buscarVideoAcol();
+  console.log('Video acol detectado:', v ? path.basename(v) : 'NINGUNO en public');
   setTimeout(reanudarCampanasPendientes, 3000);
 });
