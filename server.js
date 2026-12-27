@@ -1,5 +1,6 @@
-// KLIDO V272 - SERVER COMPLETO CORREGIDO
-// Fix: no se queda en enviando + timeout Meta + guarda por mensaje + reanuda al arrancar
+// KLIDO V273 - SERVER COMPLETO CORREGIDO
+// Fix: acolfin.mp4 + idioma es_CO en acol_finde_a + webhook estados Meta
+// Fix anterior: no se queda en enviando + timeout Meta + guarda por mensaje + reanuda al arrancar
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
@@ -200,12 +201,22 @@ function getAllCampaignsByEmail(email){
   return todas;
 }
 
+app.get('/acolfin.mp4', (req,res)=>{
+  const file = path.join(__dirname,'public','acolfin.mp4');
+  if(!fs.existsSync(file)) return res.status(404).send('acolfin.mp4 no encontrado en public');
+  res.setHeader('Content-Type','video/mp4');
+  res.setHeader('Accept-Ranges','bytes');
+  return res.sendFile(file);
+});
+
 app.get('/acolfindeano.mp4', (req,res)=>{
+  const nuevo = path.join(__dirname,'public','acolfin.mp4');
   const mp4 = path.join(__dirname,'public','acolfindeano.mp4');
   const mp3 = path.join(__dirname,'public','acolfindeano.mp3');
-  const file = fs.existsSync(mp4) ? mp4 : (fs.existsSync(mp3) ? mp3 : null);
+  const file = fs.existsSync(nuevo) ? nuevo : (fs.existsSync(mp4) ? mp4 : (fs.existsSync(mp3) ? mp3 : null));
   if(!file) return res.status(404).send('Video no encontrado en public');
   res.setHeader('Content-Type','video/mp4');
+  res.setHeader('Accept-Ranges','bytes');
   return res.sendFile(file);
 });
 
@@ -476,7 +487,7 @@ app.post('/api/campaigns/create', async (req,res)=>{
     nombre: nombre||'Campaña',
     tipo: esGmail ? 'gmail' : 'whatsapp',
     template_name: esGmail ? '' : String(template_name||'').trim(),
-    template_lang: template_lang||'es',
+    template_lang: (!esGmail && String(template_name||'').trim()==='acol_finde_a') ? 'es_CO' : (template_lang||'es'),
     variables: limpiarVariables(variables),
     header_image: headerImageValida(header_image),
     gmail_subject: esGmail ? (gmail_subject || nombre || '') : '',
@@ -572,8 +583,10 @@ async function enviarCampanaInterna(empresa_id, campId){
             const components = [];
 
             let media = headerImageValida(cNow.header_image);
-            if(!media && templateName.toLowerCase().includes('acol')){
-              media = `${PUBLIC_URL}/acolfindeano.mp4`;
+            if(templateName === 'acol_finde_a'){
+              media = `${PUBLIC_URL}/acolfin.mp4`;
+            } else if(!media && templateName.toLowerCase().includes('acol')){
+              media = `${PUBLIC_URL}/acolfin.mp4`;
             }
 
             if(media){
@@ -602,7 +615,7 @@ async function enviarCampanaInterna(empresa_id, campId){
               type:'template',
               template:{
                 name: templateName,
-                language:{ code: cNow.template_lang||'es' },
+                language:{ code: templateName === 'acol_finde_a' ? 'es_CO' : (cNow.template_lang || 'es') },
                 ...(components.length ? { components } : {})
               }
             };
@@ -772,6 +785,33 @@ app.post('/api/mis-campanas/delete', (req,res)=>{
     }catch{}
   }
   res.json({ok: found});
+});
+
+// ---------- WEBHOOK META: estados de entrega ----------
+app.get('/webhook', (req,res)=>{
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+  if(mode === 'subscribe' && token === (process.env.WEBHOOK_VERIFY_TOKEN || 'klido123')){
+    return res.status(200).send(challenge);
+  }
+  return res.sendStatus(403);
+});
+
+app.post('/webhook', (req,res)=>{
+  try{
+    for(const entry of (req.body?.entry || [])){
+      for(const change of (entry.changes || [])){
+        for(const s of (change.value?.statuses || [])){
+          console.log('ESTADO META', s.recipient_id, s.status, s.id,
+            s.errors ? JSON.stringify(s.errors) : '');
+        }
+      }
+    }
+  }catch(e){
+    console.log('Webhook error', e.message);
+  }
+  res.sendStatus(200);
 });
 
 app.listen(PORT, ()=>{
